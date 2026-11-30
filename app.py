@@ -121,7 +121,15 @@ def _executar(principal) -> None:
             icon=nav.CONTROLE_ACESSO.icone,
             url_path=nav.CONTROLE_ACESSO.url,
         )
+    extras = [nav.ALERTAS] + ([nav.CENTRAL_ALERTAS] if principal.controlador else [])
+    for t in extras:
+        P[t.chave] = st.Page(t.arquivo, title=t.titulo, icon=t.icone, url_path=t.url)
     st.session_state["_paginas"] = P
+
+    # Alertas: verifica em segundo plano no máximo a cada N minutos (Central de alertas › parâmetros).
+    from sim.alertas.motor import executar_se_preciso
+
+    executar_se_preciso()
 
     atual = st.navigation(list(P.values()), position="hidden")
     chave_atual = next((k for k, p in P.items() if p.url_path == atual.url_path), "inicio")

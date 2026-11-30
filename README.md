@@ -423,6 +423,12 @@ repositórios não usam SQL específico do SQLite.
 - **Nomes de constraints:** convenção explícita em `models.py`. O maior nome tem 61 caracteres, o que serve para
   SQL Server e PostgreSQL. Bancos com limite de 30 exigiriam encurtar.
 - **CheckConstraint** `ck_anexos_um_dono` usa `CASE`, que é SQL padrão.
+- **Collation (SQL Server):** criar o banco com collation UTF-8 (SQL Server 2019+, ex.:
+  `Latin1_General_100_CI_AI_SC_UTF8`). As colunas de texto são VARCHAR; sem UTF-8, acentos raros e os emojis
+  dos assuntos dos alertas (🛑 ✅) viram "?".
+- **Índices únicos parciais (SQL Server):** os quatro índices "só pendentes / só BMs do SIM novo" têm
+  `mssql_where` (índice filtrado). `id_legado` usa índice filtrado `WHERE id_legado IS NOT NULL` em vez de
+  UNIQUE, porque no SQL Server uma UNIQUE aceita um único NULL (migração 0011).
 - **Transações e concorrência:** cada gravação é uma transação. Com vários usuários, avaliar o nível de
   isolamento e o controle de edição simultânea, que hoje segue "o último a salvar vence", como no SharePoint.
 - **Migrações:** foram geradas no SQLite com `render_as_batch`. Rode `alembic upgrade head --sql` para revisar
@@ -502,12 +508,24 @@ o SQLite local virou só cópia histórica.
 
 ## 9.5 Importação do histórico do SIM antigo (SUPERUS)
 
-As listas do SharePoint exportadas em Excel (`Base <lista> Lists.xlsx`) entram pelo comando:
+As listas do SharePoint exportadas em Excel (`Base <lista> Lists.xlsx`) ou em CSV pelo Microsoft Lists
+(`<lista>.csv`, com os nomes de coluna da tela) entram pelos comandos:
 
 ```
-.venv\Scripts\python.exe -m sim.importacao_legado <pasta com as planilhas>            # simula e mostra o relatório
-.venv\Scripts\python.exe -m sim.importacao_legado <pasta com as planilhas> --aplicar  # grava no banco do DATABASE_URL
+.venv\Scripts\python.exe -m sim.importacao_legado <pasta>            # SUPERUS: simula e mostra o relatório
+.venv\Scripts\python.exe -m sim.importacao_legado <pasta> --aplicar  # grava no banco do DATABASE_URL
+.venv\Scripts\python.exe -m sim.importacao_asap <pasta> [--aplicar]  # ASAP: Lista de Apoio ASAP + BMs ASAP
 ```
+
+- Leitura em `sim/leitura_listas.py`: traduz os nomes da tela para os internos e converte números e datas
+  (formato americano `1,234.56` / `3/21/2026 2:50 PM` ou brasileiro, detectado pelas datas). Coluna que o
+  importador usa e não veio na exportação interrompe com a lista do que falta; valor ilegível fica em branco,
+  com aviso. O sufixo ` (1)` de downloads repetidos é aceito, mas só pode haver um arquivo por lista.
+- `Historico BMs` e `Valor Previsto` são opcionais: sem eles, BM sem CC só é recuperado pelo nº do contrato.
+- ASAP: a exportação não tem ID; cada BM é identificado por CC + título + data de criação (repetível). CC
+  repetido na lista: vale a primeira linha. BM sem Valor Aprovado recebe o Valor BM. Sem anexos: editar um BM
+  ASAP importado exige anexar um arquivo.
+- As exportações reais ficam em `dados-legado\` (fora do Git).
 
 - Lista de Apoio → centros de custo; BMs → BM mensal; BM Semanal → BM semanal (com `id_legado` = ID do item).
 - Valor Previsto → valor previsto por CC e mês (ano 2026; a lista não tem ano; item repetido: vale o último).
@@ -516,10 +534,38 @@ As listas do SharePoint exportadas em Excel (`Base <lista> Lists.xlsx`) entram p
 - Historico BMs só é consultado para recuperar o CC de BMs que perderam o vínculo. Anexos não vêm na exportação:
   BMs importados ficam sem anexo e podem ser editados sem exigir um.
 - CC "1 - Cliente X Y Z" (coligada O&S) e seus BMs são de teste e ficam de fora. CC sem coligada recebe a dos
-  outros CCs do mesmo cliente, com aviso. CC com Encerramento Manual entra encerrado, com registro em
-  `encerramentos_cc`.
+  outros CCs do mesmo cliente, com aviso. CC com Encerramento Manual entra **ativo**, com a marcação preservada:
+  no fluxo "SIM Cobranças" ela só dispensa a cobrança do envio do BM no mês (fechamento abaixo de 95% aceito
+  pelo Controle) e o CC segue para a fase da FRS. Obras paradas ficavam com o Mês de Apuração no futuro.
 - Repetível: CC já existente e BM com o mesmo `id_legado` são mantidos, sem sobrescrever o que mudou no SIM novo.
 - Para publicar: rodar o mesmo comando com `DATABASE_URL` apontando para o banco da hospedagem.
+
+## 9.6 Alertas (substituem os fluxos do Power Automate)
+
+Código em `sim/alertas/` (catálogo, regras puras, motor, serviço) e telas `telas/alertas.py` e
+`telas/central_alertas.py`. Origem: pacotes exportados de "Cópia de - SIM Cobranças 2" (SUPERUS),
+"COBRANÇA ATRASO BMs ASAP" e "BM REPROVADO" (2026-11-24).
+
+- **Alertas** (todos os perfis, barra lateral): situação de cobrança do mês dos CCs SUPERUS, BMs ASAP com
+  pendência e avisos recebidos — só dos centros de custo que a pessoa acessa (`escopos_centros`).
+- **Central de alertas** (Controle e Controle Geral): visão geral, ligar/desligar cada um dos 16 alertas,
+  destinatários e texto (com prévia), envio de e-mail, parâmetros (95%, 98,5%, dias úteis, horários),
+  histórico, simular/executar agora e reenvio.
+- **SUPERUS**: status calculado como no fluxo (`regras.calcular_cobranca`): FECHAMENTO, ULTIMO AVISO,
+  ATRASADO (1/5/10 dias), FRS N dias, FRS Atrasada, FRS Concluída. Um aviso a cada mudança de status, em dias
+  úteis a partir das 11h. FRS Concluída avança o Mês de Apuração. Encerramento Manual dispensa o envio do mês.
+  Validado com os dados reais: em 36 de 46 CCs o status calculado é idêntico ao gravado pelo fluxo; as
+  diferenças vêm da passagem do dia e da falta da lista Valor Previsto.
+- **ASAP**: em análise há mais de 3 dias úteis; aprovado há mais de 24 h sem faturar (aviso + reforços);
+  aprovado abaixo de 95% e emitido abaixo de 98,5% (só BMs alterados depois da ativação dos alertas).
+- **Execução**: dentro do SIM, em segundo plano, no máximo a cada 60 min (configurável). Fora dele:
+  `python -m sim.alertas executar [--simular]` (Agendador de Tarefas/cron). Avisos não se repetem
+  (tipo + registro + referência únicos no banco).
+- **E-mail**: desligado até o TI liberar. Sem envio, os avisos ficam "só no SIM". Para ligar: variáveis
+  `SIM_EMAIL_*`/`SIM_SMTP_*` no servidor + "Enviar e-mails" na Central. "Destinatário de teste" manda tudo
+  para um único endereço com `[TESTE SIM]` no assunto.
+- **Destinatários reais** não ficam no código: `python -m sim.alertas importar-fluxos <pasta dos pacotes>
+  --aplicar` copia o Para/Cc de cada e-mail dos fluxos para a configuração (ou edite na Central).
 
 ## 10. Rastreabilidade com os originais
 

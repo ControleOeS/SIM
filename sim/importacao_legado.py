@@ -1,6 +1,7 @@
 """Importação do histórico do SIM antigo (Power Apps / listas SharePoint da SUPERUS).
 
-Lê as exportações em Excel das listas ("Base <lista> Lists.xlsx") e grava no banco configurado:
+Lê as exportações das listas ("Base <lista> Lists.xlsx" ou "<lista>.csv", ver sim.leitura_listas)
+e grava no banco configurado:
 
 - Lista de Apoio      -> superus_centros_custo (casados pelo código do CC, o Title)
 - BMs                 -> superus_bms_mensais   (id_legado = ID do item)
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import argparse
 import math
-import unicodedata
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -33,9 +34,9 @@ from sqlalchemy import select, update
 from sim.bootstrap import inicializar
 from sim.database import session_scope
 from sim.formatters import normalizar_chave
+from sim.leitura_listas import ler_lista
 from sim.models import (
     Empresa,
-    EncerramentoCentroCusto,
     SuperusBMMensal,
     SuperusBMSemanal,
     SuperusCentroCusto,
@@ -47,22 +48,36 @@ from sim.services.superus import COLIGADAS, EMPRESA
 # com a pausa do almoço às 12h); o banco guarda UTC.
 DESLOCAMENTO_UTC = timedelta(hours=3)
 COLIGADAS_TESTE = {"o&s"}  # CC "1 - Cliente X Y Z", usado para testes no original
-JUSTIFICATIVA_IMPORTADA = "Encerrado no SIM antigo (importação do histórico)."
 ANO_PREVISTO = "2026"  # a lista Valor Previsto só tem o mês; todos os itens são de 2026
 
 
 # ---------------------------------------------------------------- leitura ----
 
 
-def _ler(pasta: Path, lista: str):
-    import pandas as pd
+COLUNAS = {
+    "Lista de Apoio": [
+        "Title", "Obra/Cliente", "Gestor de Obra", "Coligada", "Nº do Contrato", "Cidade", "Inicio de Medição",
+        "Fim de Medição", "Meta BM", "Meta FRS", "Novo prazo", "Competência de Emissão", "Email", "Email Gerente",
+        "Gerente", "StatusCobrança", "EncerramentoManual", "Qtd_BMs", "Mês de Apuração", "Motivo Encerramento",
+    ],
+    "BMs": [
+        "ID", "Title", "Integração", "Nº do Contrato", "Cidade", "Ano", "Mês de Referência", "Tipo1", "Status",
+        "Valor BM", "Glosa", "Postergado", "Valor Aprovado", "Valor Liberado", "Valor Emitido", "FRS", "PO",
+        "Prazo Envio BM", "Prazo Liberação FRS", "Data de Faturamento", "Created", "Modified",
+    ],
+    "BM Semanal": ["ID", "Title", "Integração2", "Mês de Referência", "Semana", "Valor do BM", "Created", "Modified"],
+    "Historico BMs": ["ID", "ID Original", "Integração"],
+    "Valor Previsto": ["Title", "Mês de Referência", "Valor Previsto"],
+}
+OPCIONAIS = {"Historico BMs", "Valor Previsto"}
 
-    caminho = pasta / f"Base {lista} Lists.xlsx"
-    if not caminho.exists():
-        raise SystemExit(f"Arquivo não encontrado: {caminho}")
-    df = pd.read_excel(caminho)
-    df.columns = [unicodedata.normalize("NFC", str(c)).replace("\xa0", " ").strip() for c in df.columns]
-    return df.astype(object).where(df.notna(), None).to_dict("records")
+
+def _ler(pasta: Path, lista: str, rel: Relatorio) -> list[dict]:
+    """Excel antigo ou CSV (ver sim.leitura_listas). Historico BMs e Valor Previsto são opcionais:
+    sem eles, o CC de BMs sem vínculo só é recuperado pelo contrato e nenhum previsto é importado."""
+    leitura = ler_lista(pasta, lista, COLUNAS[lista], obrigatoria=lista not in OPCIONAIS)
+    rel.avisos.extend(leitura.avisos)
+    return leitura.registros
 
 
 def _vazio(valor) -> bool:
@@ -177,7 +192,10 @@ def _importar_centros(session, apoio: list[dict], rel: Relatorio) -> dict[str, S
             centros[codigo] = existente
             rel.contagem["Centros de custo já existentes (mantidos)"] += 1
             continue
-        encerrado = _texto(item["EncerramentoManual"]) in ("True", "Sim", "1")
+        # EncerramentoManual NÃO é obra encerrada: no fluxo "SIM Cobranças" ele dispensa a cobrança do envio
+        # do BM no mês (fechamento abaixo de 95% aceito pelo Controle) e o CC segue para a fase da FRS.
+        # O CC continua ativo e recebendo BMs; os alertas (sim/alertas) usam essa marcação.
+        dispensa_envio = _texto(item["EncerramentoManual"]) in ("True", "Sim", "1")
         novo_prazo = _inteiro(item["Novo prazo"])
         cc = SuperusCentroCusto(
             empresa_id=empresa_id,
@@ -198,31 +216,20 @@ def _importar_centros(session, apoio: list[dict], rel: Relatorio) -> dict[str, S
             email_gerente=_texto(item["Email Gerente"]),
             gerente=_texto(item["Gerente"]),
             status_cobranca=_texto(item["StatusCobrança"]),
-            encerramento_manual="Sim" if encerrado else None,
+            encerramento_manual="Sim" if dispensa_envio else None,
             qtd_bms=_numero(item["Qtd_BMs"]),
             mes_apuracao=_data(item["Mês de Apuração"]),
             motivo_encerramento=_texto(item["Motivo Encerramento"]),
-            ativo=not encerrado,
+            ativo=True,
         )
         session.add(cc)
         session.flush()
         centros[codigo] = cc
         rel.contagem["Centros de custo importados"] += 1
-        if encerrado:
-            session.add(
-                EncerramentoCentroCusto(
-                    empresa_id=empresa_id,
-                    superus_cc_id=cc.id,
-                    acao="encerrar",
-                    status="aprovada",
-                    justificativa=cc.motivo_encerramento or JUSTIFICATIVA_IMPORTADA,
-                    parecer=JUSTIFICATIVA_IMPORTADA,
-                    decidido_em=cc.criado_em,
-                )
-            )
+        if dispensa_envio:
             rel.avisos.append(
-                f"{descricao} estava com Encerramento Manual no SIM antigo: importado como encerrado "
-                "(não aceita novos BMs; reative em Encerramento se ainda estiver em uso)."
+                f"{descricao} estava com Encerramento Manual (cobrança do envio do BM dispensada no mês): "
+                "importado ativo, com a marcação preservada para os alertas."
             )
     return centros
 
@@ -384,10 +391,10 @@ def _ligar_previstos_aos_bms(session, rel: Relatorio) -> None:
 
 def importar(pasta: Path, aplicar: bool = False) -> Relatorio:
     """Importa tudo numa única transação; na simulação, desfaz no final."""
-    apoio, bms = _ler(pasta, "Lista de Apoio"), _ler(pasta, "BMs")
-    semanais, hist = _ler(pasta, "BM Semanal"), _ler(pasta, "Historico BMs")
-    previstos = _ler(pasta, "Valor Previsto")
     rel = Relatorio()
+    apoio, bms = _ler(pasta, "Lista de Apoio", rel), _ler(pasta, "BMs", rel)
+    semanais, hist = _ler(pasta, "BM Semanal", rel), _ler(pasta, "Historico BMs", rel)
+    previstos = _ler(pasta, "Valor Previsto", rel)
     with session_scope() as session:
         centros = _importar_centros(session, apoio, rel)
         _importar_mensais(session, bms, hist, centros, rel)
@@ -403,9 +410,10 @@ def importar(pasta: Path, aplicar: bool = False) -> Relatorio:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Importa o histórico do SIM antigo (exportações das listas SharePoint).")
-    parser.add_argument("pasta", type=Path, help="Pasta com os arquivos 'Base <lista> Lists.xlsx'.")
+    parser.add_argument("pasta", type=Path, help="Pasta com as exportações ('Base <lista> Lists.xlsx' ou '<lista>.csv').")
     parser.add_argument("--aplicar", action="store_true", help="Grava no banco (sem isso, só simula).")
     args = parser.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")  # o console do Windows (cp1252) não mostra todos os acentos
     inicializar()
     importar(args.pasta, args.aplicar).imprimir(args.aplicar)
 

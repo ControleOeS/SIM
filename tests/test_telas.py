@@ -41,6 +41,8 @@ TELAS = [
     "telas/superus_adm_planejamento.py",
     "telas/superus_adm_atualizar_dados.py",
     "telas/superus_adm_valor_previsto.py",
+    "telas/alertas.py",
+    "telas/central_alertas.py",
 ]
 
 
@@ -146,17 +148,17 @@ def test_modulo_abre_as_telas_corretas(app, tela, esperados):
 
 @pytest.mark.parametrize("tela, empresa, migalhas, lateral", [
     ("telas/asap_eng_bm_mensal.py", "ASAP", "O&amp;S Gestão<span>›</span>ASAP<span>›</span><b>BM Mensal</b>",
-     ["", "controle-acesso", "asap", "asap-bm-mensal", "asap-cadastro", "asap-encerramento"]),
+     ["", "alertas", "central-alertas", "controle-acesso", "asap", "asap-bm-mensal", "asap-cadastro", "asap-encerramento"]),
     ("telas/superus_eng_encerramento.py", "SUPERUS",
      "O&amp;S Gestão<span>›</span>SUPERUS<span>›</span><b>Encerramento</b>",
-     ["", "controle-acesso", "superus", "superus-bm-mensal", "superus-bm-semanal", "superus-cadastro", "superus-encerramento",
+     ["", "alertas", "central-alertas", "controle-acesso", "superus", "superus-bm-mensal", "superus-bm-semanal", "superus-cadastro", "superus-encerramento",
       "superus-help"]),
     ("telas/asap_adm_faturamento.py", "ASAP",
      "O&amp;S Gestão<span>›</span>Administrativo<span>›</span>ASAP ADM<span>›</span><b>Faturamento</b>",
-     ["", "controle-acesso", "administrativo", "asap-adm", "asap-faturamento"]),
+     ["", "alertas", "central-alertas", "controle-acesso", "administrativo", "asap-adm", "asap-faturamento"]),
     ("telas/superus_adm_planejamento.py", "SUPERUS",
      "O&amp;S Gestão<span>›</span>Administrativo<span>›</span>SUPERUS ADM<span>›</span><b>Planejamento</b>",
-     ["", "controle-acesso", "administrativo", "superus-adm", "superus-faturamento", "superus-planejamento",
+     ["", "alertas", "central-alertas", "controle-acesso", "administrativo", "superus-adm", "superus-faturamento", "superus-planejamento",
       "superus-valor-previsto", "superus-atualizar-dados"]),
 ])
 def test_cabecalho_e_barra_lateral_por_modulo(app, tela, empresa, migalhas, lateral):
@@ -188,7 +190,7 @@ def test_falha_em_uma_tela_nao_impede_as_demais(app, monkeypatch):
     assert len(detalhes) == 1 and len(detalhes[0].exception) == 1
     assert len(at.exception) == 1
     assert [pag for _, pag in _links(at, "sidebar")] == [
-        "", "controle-acesso", "asap", "asap-bm-mensal", "asap-cadastro", "asap-encerramento"
+        "", "alertas", "central-alertas", "controle-acesso", "asap", "asap-bm-mensal", "asap-cadastro", "asap-encerramento"
     ]
 
     at.switch_page("telas/superus_eng_cadastro.py").run()

@@ -101,8 +101,9 @@ def test_importa_cc_bms_e_e_repetivel(ambiente, pasta):
         assert set(centros) == {"25012", "26007", "25013", "26018", "26099", "23030"}
         assert centros["26007"].coligada == "SUPERUS HOLDING"
         assert centros["23030"].coligada == "SUPERUS ENGENHARIA"
-        assert not centros["23030"].ativo and centros["23030"].encerramento_manual == "Sim"
-        assert s.scalar(select(func.count()).select_from(EncerramentoCentroCusto)) == 1
+        # Encerramento Manual = cobrança do envio dispensada no mês; o CC continua ativo (ver importacao_legado)
+        assert centros["23030"].ativo and centros["23030"].encerramento_manual == "Sim"
+        assert s.scalar(select(func.count()).select_from(EncerramentoCentroCusto)) == 0
 
         bm = s.scalar(select(SuperusBMMensal).where(SuperusBMMensal.id_legado == 10))
         assert bm.centro_custo.titulo == "25012"

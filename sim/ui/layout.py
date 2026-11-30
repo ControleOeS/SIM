@@ -60,6 +60,18 @@ def titulo_tela(empresa: str, tipo: str, titulo: str, subtitulo: str = "") -> No
 # ------------------------------------------------------- barra lateral ----
 
 
+def _pendencias_em_cache(usuario_id: int, contar) -> int:
+    """Selo de Alertas: recalcula no máximo a cada 5 minutos por sessão (a conta percorre todos os CCs/BMs)."""
+    import time
+
+    chave = f"_alertas_selo_{usuario_id}"
+    valor, quando = st.session_state.get(chave, (0, 0.0))
+    if time.monotonic() - quando > 300:
+        valor = contar()
+        st.session_state[chave] = (valor, time.monotonic())
+    return valor
+
+
 def barra_lateral(modulo: nav.Modulo | None, pagina_atual: str, principal) -> None:
     from sim.ui.authentication import sair
 
@@ -68,6 +80,13 @@ def barra_lateral(modulo: nav.Modulo | None, pagina_atual: str, principal) -> No
     with st.sidebar:
         st.page_link(P["inicio"], label="Selecionar área", icon=":material/apps:")
         st.caption(f"Conectado: {principal.nome}")
+        if "alertas" in P:
+            from sim.alertas.servico import contar_pendencias
+
+            n = _pendencias_em_cache(principal.id, contar_pendencias)
+            st.page_link(P["alertas"], label=f"Alertas ({n})" if n else "Alertas", icon=":material/notifications:")
+        if "central_alertas" in P:
+            st.page_link(P["central_alertas"], label="Central de alertas", icon=":material/campaign:")
         if "controle_acesso" in P:
             st.page_link(
                 P["controle_acesso"],
