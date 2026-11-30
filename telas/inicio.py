@@ -26,6 +26,15 @@ if pendentes_enc:
         if chave_tela in P:
             st.page_link(P[chave_tela], label=rotulo, icon=":material/event_available:")
 
+if "alertas" in P:
+    from sim.alertas.servico import contar_pendencias
+
+    n_alertas = contar_pendencias()
+    if n_alertas:
+        st.warning(f"Há {n_alertas} pendência(s) de cobrança nos centros de custo que você acessa "
+                   "(envio do BM, prazo de FRS ou faturamento).", icon=":material/notifications:")
+        st.page_link(P["alertas"], label="Ver alertas", icon=":material/notifications:")
+
 if "controle_acesso" in P:
     pendentes = access_admin.contar_solicitacoes_pendentes()
     if pendentes:

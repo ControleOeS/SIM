@@ -21,12 +21,19 @@ def _url() -> str:
 
 
 def run_migrations_offline() -> None:
+    url = _url()
+    dialect_opts = {"paramstyle": "named"}
+    if url.startswith("mssql"):
+        # Sem conexão o SQLAlchemy não sabe a versão do SQL Server e gera os tipos obsoletos IMAGE/TEXT.
+        # Conectado a um SQL Server 2012+ ele usa VARBINARY(MAX)/VARCHAR(MAX); o script revisado pelo TI
+        # precisa sair igual ao que a aplicação cria.
+        dialect_opts["deprecate_large_types"] = True
     context.configure(
-        url=_url(),
+        url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         render_as_batch=True,
-        dialect_opts={"paramstyle": "named"},
+        dialect_opts=dialect_opts,
     )
     with context.begin_transaction():
         context.run_migrations()

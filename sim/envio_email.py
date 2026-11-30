@@ -1,4 +1,4 @@
-"""Envio de e-mails do SIM (hoje: código de redefinição de senha).
+"""Envio de e-mails do SIM: código de redefinição de senha e alertas (sim/alertas).
 
 O modo vem de SIM_EMAIL_MODO (ver sim/config.py). Nenhuma credencial fica no código.
 """
@@ -28,16 +28,25 @@ def envio_configurado(settings: Settings | None = None) -> bool:
     return settings.email_modo == MODO_SMTP and bool(settings.smtp_host and settings.email_remetente)
 
 
-def enviar(destinatario: str, assunto: str, corpo: str, settings: Settings | None = None) -> None:
+def enviar(destinatario: str | list[str], assunto: str, corpo: str, settings: Settings | None = None, *,
+           copia: list[str] | None = None, html: str | None = None) -> None:
+    """Envia um e-mail em texto simples (e, se `html` vier, também na versão formatada)."""
     settings = settings or load_settings()
     if not envio_configurado(settings):
         raise EnvioIndisponivel("Envio de e-mail não configurado.")
+    destinatarios = [destinatario] if isinstance(destinatario, str) else list(destinatario)
+    if not destinatarios:
+        raise EnvioIndisponivel("Nenhum destinatário válido.")
 
     mensagem = EmailMessage()
     mensagem["From"] = settings.email_remetente or "sim@localhost"
-    mensagem["To"] = destinatario
+    mensagem["To"] = ", ".join(destinatarios)
+    if copia:
+        mensagem["Cc"] = ", ".join(copia)
     mensagem["Subject"] = assunto
     mensagem.set_content(corpo)
+    if html:
+        mensagem.add_alternative(html, subtype="html")
 
     if settings.email_modo == MODO_ARQUIVO:
         settings.emails_dir.mkdir(parents=True, exist_ok=True)

@@ -19,6 +19,7 @@ def upgrade() -> None:
     op.create_index(
         "uq_superus_bm_mensal_mes", "superus_bms_mensais", ["centro_custo_id", "ano", "mes_referencia"], unique=True,
         sqlite_where=sa.text("id_legado IS NULL"), postgresql_where=sa.text("id_legado IS NULL"),
+        mssql_where=sa.text("id_legado IS NULL"),  # sem isso o SQL Server criaria o índice sem filtro
     )
 
 

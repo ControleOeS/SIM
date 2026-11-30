@@ -47,6 +47,12 @@ CONTROLE_ACESSO = Tela(
     "controle-acesso",
 )
 
+# Alertas: todos os perfis (cada um vê só o seu escopo). Central: Controle e Controle Geral.
+ALERTAS = Tela("alertas", "telas/alertas.py", "Alertas", ":material/notifications:", "alertas")
+CENTRAL_ALERTAS = Tela(
+    "central_alertas", "telas/central_alertas.py", "Central de alertas", ":material/campaign:", "central-alertas"
+)
+
 MODULOS: dict[str, Modulo] = {
     "asap_eng": Modulo(
         "asap_eng", "ASAP", "ENG", "ASAP",
@@ -126,7 +132,7 @@ def nome_tipo(empresa: str, tipo: str) -> str:
 
 
 def todas_as_telas() -> list[Tela]:
-    telas = [INICIO, SELECAO_ADM, CONTROLE_ACESSO]
+    telas = [INICIO, SELECAO_ADM, CONTROLE_ACESSO, ALERTAS, CENTRAL_ALERTAS]
     for m in MODULOS.values():
         telas.append(m.entrada)
         telas.extend(m.telas)

@@ -49,6 +49,13 @@ NUMBER = Numeric(18, 4)
 TEXT255 = String(255)
 
 
+def _so_pendentes() -> dict:
+    """Filtro dos índices únicos parciais "um pedido pendente por ...", para cada banco suportado.
+    Sem o filtro do banco em uso, o índice valeria para todas as linhas (pendentes e já decididas)."""
+    pendente = text("status = 'pendente'")
+    return {"sqlite_where": pendente, "postgresql_where": pendente, "mssql_where": pendente}
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -216,8 +223,7 @@ class SolicitacaoAcesso(Base):
         CheckConstraint("status IN ('pendente', 'aprovada', 'recusada')", name="status_valido"),
         # Um pedido em aberto por e-mail, garantido pelo banco mesmo com envios simultâneos.
         Index(
-            "uq_solicitacoes_acesso_pendente", "email_normalizado", unique=True,
-            sqlite_where=text("status = 'pendente'"), postgresql_where=text("status = 'pendente'"),
+            "uq_solicitacoes_acesso_pendente", "email_normalizado", unique=True, **_so_pendentes(),
         ),
     )
 
@@ -345,6 +351,7 @@ class SuperusBMMensal(AuditMixin, VersaoMixin, Base):
         Index(
             "uq_superus_bm_mensal_mes", "centro_custo_id", "ano", "mes_referencia", unique=True,
             sqlite_where=text("id_legado IS NULL"), postgresql_where=text("id_legado IS NULL"),
+            mssql_where=text("id_legado IS NULL"),
         ),
     )
 
@@ -438,7 +445,8 @@ class SuperusBMSemanal(AuditMixin, VersaoMixin, Base):
     mes_referencia: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     semana: Mapped[str] = mapped_column(String(40), nullable=False, index=True)  # sp: Semana
     valor_bm: Mapped[Decimal] = mapped_column(MONEY, nullable=False)  # sp: ValordoBM ("Valor Acumulado do BM")
-    id_legado: Mapped[int | None] = mapped_column(Integer, unique=True)  # ID SharePoint (importação do histórico)
+    # ID SharePoint (importação do histórico). No SQL Server a migração 0011 cria índice filtrado em vez de UNIQUE.
+    id_legado: Mapped[int | None] = mapped_column(Integer, unique=True)
 
     centro_custo: Mapped[SuperusCentroCusto] = relationship(back_populates="bms_semanais")
     anexos: Mapped[list["Anexo"]] = relationship(
@@ -516,14 +524,8 @@ class EncerramentoCentroCusto(Base):
         CheckConstraint("acao IN ('encerrar', 'reativar')", name="acao_valida"),
         CheckConstraint("status IN ('pendente', 'aprovada', 'recusada')", name="status_valido"),
         # Um pedido pendente por centro de custo, garantido pelo banco mesmo com cliques simultâneos.
-        Index(
-            "uq_encerramentos_cc_asap_pendente", "asap_cc_id", unique=True,
-            sqlite_where=text("status = 'pendente'"), postgresql_where=text("status = 'pendente'"),
-        ),
-        Index(
-            "uq_encerramentos_cc_superus_pendente", "superus_cc_id", unique=True,
-            sqlite_where=text("status = 'pendente'"), postgresql_where=text("status = 'pendente'"),
-        ),
+        Index("uq_encerramentos_cc_asap_pendente", "asap_cc_id", unique=True, **_so_pendentes()),
+        Index("uq_encerramentos_cc_superus_pendente", "superus_cc_id", unique=True, **_so_pendentes()),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -552,3 +554,60 @@ class EncerramentoCentroCusto(Base):
     @property
     def centro_custo(self):
         return self.asap_centro_custo or self.superus_centro_custo
+
+
+# ------------------------------------------------------------- alertas ----
+
+
+class Configuracao(Base):
+    """Parâmetros do sistema editáveis pela tela (chave/valor em JSON). Hoje: parâmetros dos alertas."""
+
+    __tablename__ = "configuracoes"
+
+    chave: Mapped[str] = mapped_column(String(100), primary_key=True)
+    valor: Mapped[str | None] = mapped_column(Text)
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+    atualizado_por_id: Mapped[int | None] = mapped_column(ForeignKey("usuarios.id", ondelete="SET NULL"))
+
+
+class AlertaConfig(Base):
+    """Configuração de um tipo de alerta (ver sim/alertas/catalogo.py): ligado/desligado, destinatários e texto."""
+
+    __tablename__ = "alertas_config"
+
+    chave: Mapped[str] = mapped_column(String(60), primary_key=True)
+    ativo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    para: Mapped[str] = mapped_column(Text, nullable=False)
+    copia: Mapped[str | None] = mapped_column(Text)
+    assunto: Mapped[str] = mapped_column(String(500), nullable=False)
+    corpo: Mapped[str] = mapped_column(Text, nullable=False)
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+    atualizado_por_id: Mapped[int | None] = mapped_column(ForeignKey("usuarios.id", ondelete="SET NULL"))
+
+
+class AlertaRegistro(Base):
+    """Cada aviso gerado: aparece no SIM para quem tem acesso ao centro de custo e, com o envio
+    autorizado, também vira e-mail. `situacao`: registrado (só no SIM), enviado, falhou."""
+
+    __tablename__ = "alertas_registros"
+    __table_args__ = (UniqueConstraint("chave_alerta", "entidade", "referencia", name="uq_alertas_registros_aviso"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chave_alerta: Mapped[str] = mapped_column(String(60), nullable=False)
+    empresa: Mapped[str] = mapped_column(String(20), nullable=False)
+    entidade: Mapped[str] = mapped_column(String(60), nullable=False)  # ex.: "superus_cc:12", "asap_bm:55"
+    referencia: Mapped[str] = mapped_column(String(120), nullable=False)  # ex.: mês/status, valores, data
+    superus_cc_id: Mapped[int | None] = mapped_column(
+        ForeignKey("superus_centros_custo.id", ondelete="CASCADE"), index=True
+    )
+    asap_cc_id: Mapped[int | None] = mapped_column(ForeignKey("asap_centros_custo.id", ondelete="CASCADE"), index=True)
+    asap_bm_id: Mapped[int | None] = mapped_column(ForeignKey("asap_bms.id", ondelete="CASCADE"), index=True)
+    titulo: Mapped[str] = mapped_column(String(255), nullable=False)
+    para: Mapped[str | None] = mapped_column(Text)
+    copia: Mapped[str | None] = mapped_column(Text)
+    assunto: Mapped[str] = mapped_column(String(500), nullable=False)
+    corpo: Mapped[str] = mapped_column(Text, nullable=False)
+    situacao: Mapped[str] = mapped_column(String(20), nullable=False)
+    erro: Mapped[str | None] = mapped_column(Text)
+    criado_em: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
+    enviado_em: Mapped[datetime | None] = mapped_column(DateTime)

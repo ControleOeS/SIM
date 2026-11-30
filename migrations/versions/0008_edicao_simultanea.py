@@ -22,6 +22,9 @@ TABELAS_VERSIONADAS = (
     "superus_bms_semanais",
 )
 PENDENTE = sa.text("status = 'pendente'")
+# Índice único parcial: sem o filtro de cada banco, viraria único em TODAS as linhas (no SQL Server,
+# "filtered index"). Os argumentos de outros bancos são ignorados, então SQLite/PostgreSQL não mudam.
+SO_PENDENTES = {"sqlite_where": PENDENTE, "postgresql_where": PENDENTE, "mssql_where": PENDENTE}
 
 
 def upgrade() -> None:
@@ -30,16 +33,13 @@ def upgrade() -> None:
             batch_op.add_column(sa.Column("versao", sa.Integer(), server_default=sa.text("1"), nullable=False))
 
     op.create_index(
-        "uq_solicitacoes_acesso_pendente", "solicitacoes_acesso", ["email_normalizado"], unique=True,
-        sqlite_where=PENDENTE, postgresql_where=PENDENTE,
+        "uq_solicitacoes_acesso_pendente", "solicitacoes_acesso", ["email_normalizado"], unique=True, **SO_PENDENTES
     )
     op.create_index(
-        "uq_encerramentos_cc_asap_pendente", "encerramentos_cc", ["asap_cc_id"], unique=True,
-        sqlite_where=PENDENTE, postgresql_where=PENDENTE,
+        "uq_encerramentos_cc_asap_pendente", "encerramentos_cc", ["asap_cc_id"], unique=True, **SO_PENDENTES
     )
     op.create_index(
-        "uq_encerramentos_cc_superus_pendente", "encerramentos_cc", ["superus_cc_id"], unique=True,
-        sqlite_where=PENDENTE, postgresql_where=PENDENTE,
+        "uq_encerramentos_cc_superus_pendente", "encerramentos_cc", ["superus_cc_id"], unique=True, **SO_PENDENTES
     )
 
 
